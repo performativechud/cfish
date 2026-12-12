@@ -1,0 +1,23 @@
+# cfish config
+# Location: $XDG_CONFIG_HOME/cfish/config.toml (fallback ~/.config/cfish/config.toml)
+# CLI flags override these. Precedence: CLI > config > built-in defaults.
+# Hot-reloaded while running (edit + save to apply colors/trail live).
+
+# Fish color palette (hex or named). Each fish picks one at random.
+# Matugen template: colors = ["{{colors.primary.default.hex}}", ...]
+colors = ["#89b4fa", "#a6e3a1", "#f5c2e7", "#f9e2af", "#94e2d5"]
+
+# Number of fishes at launch (same as --fishes)
+fishes = 1
+
+# Global speed multiplier (same as --speed)
+speed = 1.0
+
+# Render frames per second (same as --fps)
+fps = 30
+
+# Trail length in ticks, 0 disables (same as --trail / --no-trail)
+trail = 8
+
+# Body glyphs by 8-way heading (kept for future species support)
+glyphs = ["<", ">", "^", "v", "-", "|"]
