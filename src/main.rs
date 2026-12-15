@@ -206,7 +206,10 @@ impl Fish {
         let x = (r % w.max(1) as usize) as f32;
         let y = ((r >> 16) % h.max(1) as usize) as f32;
         let dir = ((r >> 8) % 32) as f32 / 32.0 * std::f32::consts::TAU;
-        let color = colors[(r >> 4) % colors.len().max(1)];
+        let color = colors
+            .get((r >> 4) % colors.len().max(1))
+            .copied()
+            .unwrap_or(Color::Cyan);
         Fish {
             x,
             y,
@@ -223,7 +226,7 @@ impl Fish {
         // pick new target on arrival
         let dx = self.target.0 - self.x;
         let dy = self.target.1 - self.y;
-        if (dx * dx + dy * dy).sqrt() < 2.0 || tick.is_multiple_of(120) {
+        if (dx * dx + dy * dy).sqrt() < 2.0 {
             self.target = random_target(w, h, tick, self.x, self.y);
         }
         let want = (self.target.1 - self.y).atan2(self.target.0 - self.x);
@@ -281,8 +284,8 @@ fn random_target(w: u16, h: u16, tick: u64, cx: f32, cy: f32) -> (f32, f32) {
     (tx, ty)
 }
 
-fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
-    // precedence: CLI > config
+// precedence: CLI > config; also re-applied after hot reload so CLI flags stick
+fn apply_overrides(cfg: &mut Config, cli: &Cli) {
     if let Some(f) = cli.fishes {
         cfg.fishes = f.max(1);
     }
@@ -298,6 +301,10 @@ fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
     if cli.no_trail {
         cfg.trail = 0;
     }
+}
+
+fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
+    apply_overrides(&mut cfg, &cli);
 
     let mut out = io::stdout();
     terminal::enable_raw_mode()?;
@@ -308,7 +315,7 @@ fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
         cursor::Hide
     )?;
 
-    let result = game_loop(&mut out, cli, &mut cfg);
+    let result = game_loop(&mut out, &cli, &mut cfg);
 
     execute!(
         out,
@@ -320,7 +327,7 @@ fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
     result
 }
 
-fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()> {
+fn game_loop(out: &mut io::Stdout, cli: &Cli, cfg: &mut Config) -> io::Result<()> {
     let (mut w, mut h) = terminal::size()?;
     let global_color = cli
         .color
@@ -389,6 +396,9 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
                             }
                             KeyCode::Char(' ') => {
                                 paused = !paused;
+                                if !paused {
+                                    last = Instant::now();
+                                }
                             }
                             _ => {}
                         }
@@ -413,11 +423,13 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
         let now_mtime = cfg_mtime();
         if now_mtime != last_cfg_mtime {
             last_cfg_mtime = now_mtime;
-            let (newcfg, _) = load_config();
+            let (mut newcfg, _) = load_config();
+            apply_overrides(&mut newcfg, cli);
             cfg.colors = newcfg.colors;
             cfg.trail = newcfg.trail;
             cfg.glyphs = newcfg.glyphs;
             cfg.fps = newcfg.fps;
+            global_speed = newcfg.speed;
             while fishes.len() < newcfg.fishes {
                 let seed = tick.wrapping_mul(2654435761) ^ (fishes.len() as u64) << 8;
                 fishes.push(Fish::new(w, h, 1.0, &palette, seed | 1));
@@ -482,11 +494,21 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
                     queue!(out, cursor::MoveTo(x, y), Print(' '))?;
                 }
             }
+            // sort by color so SetForegroundColor fires once per color run
+            let mut changed: Vec<((u16, u16), (Color, char))> = grid
+                .iter()
+                .filter_map(|(k, v)| {
+                    let (x, y) = *k;
+                    if x < w && y < h && prev.get(k) != Some(v) {
+                        Some((*k, *v))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            changed.sort_by_key(|&(_, (c, _))| color_key(c));
             let mut cur_color = Color::Reset;
-            for (&(x, y), &(color, ch)) in grid.iter() {
-                if x >= w || y >= h || prev.get(&(x, y)) == Some(&(color, ch)) {
-                    continue;
-                }
+            for &((x, y), (color, ch)) in changed.iter() {
                 if color != cur_color {
                     queue!(out, SetForegroundColor(color))?;
                     cur_color = color;
@@ -497,6 +519,23 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
             out.flush()?;
             std::mem::swap(&mut prev, &mut grid);
         }
+    }
+}
+
+fn color_key(c: Color) -> u32 {
+    match c {
+        Color::Reset => 0,
+        Color::Black => 1,
+        Color::Red => 2,
+        Color::Green => 3,
+        Color::Yellow => 4,
+        Color::Blue => 5,
+        Color::Magenta => 6,
+        Color::Cyan => 7,
+        Color::White => 8,
+        Color::Grey => 9,
+        Color::Rgb { r, g, b } => 0x0100_0000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32,
+        _ => 0x0200_0000,
     }
 }
 
