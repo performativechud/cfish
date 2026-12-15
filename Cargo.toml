@@ -1,7 +1,13 @@
 [package]
 name = "cfish"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+description = "ASCII fish roaming your terminal. A tiny cmatrix / pipes.sh cousin."
+license = "MIT"
+repository = "https://github.com/performativechud/cfish"
+readme = "README.md"
+keywords = ["tui", "ascii", "animation", "terminal", "fish"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

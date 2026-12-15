@@ -27,6 +27,7 @@ Options:
       --trail <TRAIL>    Trail length in ticks
       --no-trail         Disable trails
       --color <COLOR>    Override color for all fishes (hex like #89b4fa or name)
+      --no-color     Disable color (plain monochrome)
   -h, --help             Print help
   -V, --version          Print version
 ```
@@ -40,6 +41,8 @@ Options:
 | `+` / `=` | speed up (all)      |
 | `-` / `_` | slow down (all)     |
 | `a`       | add a fish          |
+| `r`       | remove a fish       |
+| `space`   | pause / resume      |
 
 ## Config
 
@@ -47,8 +50,9 @@ TOML at `$XDG_CONFIG_HOME/cfish/config.toml` (fallback `~/.config/cfish/config.t
 
 See `config.example.toml`. Precedence: **CLI > config > defaults**.
 
-Edit + save while running to hot-reload colors and trail length live — handy for
-syncing with matugen on wallpaper change:
+Edit + save while running to hot-reload `colors`, `trail`, `glyphs`, `fishes`, and
+`fps` live. `speed` is controlled with `+`/`-` at runtime. Handy for syncing with
+matugen on wallpaper change:
 
 ```toml
 colors = ["{{colors.primary.default.hex}}", "{{colors.secondary.default.hex}}"]

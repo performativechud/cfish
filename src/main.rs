@@ -16,6 +16,20 @@ use crossterm::{
 const DEFAULT_GLYPHS: &[&str] = &["<", ">", "^", "v", "-", "|"];
 const DEFAULT_COLORS: &[&str] = &["#89b4fa", "#a6e3a1", "#f5c2e7", "#f9e2af", "#94e2d5"];
 
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed | 1)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "cfish", version, about = "ASCII fish roaming your terminal")]
 struct Cli {
@@ -37,6 +51,9 @@ struct Cli {
     /// Override color for all fishes (hex like #89b4fa or name)
     #[arg(long = "color")]
     color: Option<String>,
+    /// Disable color (plain monochrome)
+    #[arg(long = "no-color")]
+    no_color: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -181,17 +198,11 @@ struct Fish {
 impl Fish {
     fn new(w: u16, h: u16, speed_mult: f32, colors: &[Color], seed: u64) -> Self {
         // xorshift seed -> per-fish distinct spawn
-        let mut s = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407)
-            | 1;
-        let mut next = || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            s
-        };
-        let r = next() as usize;
+        let mut rng = Rng::new(
+            seed.wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407),
+        );
+        let r = rng.next() as usize;
         let x = (r % w.max(1) as usize) as f32;
         let y = ((r >> 16) % h.max(1) as usize) as f32;
         let dir = ((r >> 8) % 32) as f32 / 32.0 * std::f32::consts::TAU;
@@ -260,18 +271,13 @@ impl Fish {
 }
 
 fn random_target(w: u16, h: u16, tick: u64, cx: f32, cy: f32) -> (f32, f32) {
-    let mut seed = tick
+    let seed = tick
         .wrapping_mul(6364136223846793005)
         .wrapping_add(cx as u64)
         .wrapping_add((cy as u64) << 32);
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-    let tx = (next() % w.max(1) as u64) as f32;
-    let ty = (next() % h.max(1) as u64) as f32;
+    let mut rng = Rng::new(seed);
+    let tx = (rng.next() % w.max(1) as u64) as f32;
+    let ty = (rng.next() % h.max(1) as u64) as f32;
     (tx, ty)
 }
 
@@ -316,7 +322,11 @@ fn run(cli: Cli, mut cfg: Config) -> io::Result<()> {
 
 fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()> {
     let (mut w, mut h) = terminal::size()?;
-    let global_color = cli.color.as_deref().map(parse_color);
+    let global_color = cli
+        .color
+        .as_deref()
+        .map(parse_color)
+        .or(cli.no_color.then_some(Color::Reset));
     let mut palette: Vec<Color> = match &global_color {
         Some(c) => vec![*c],
         None => cfg.colors.iter().map(|s| parse_color(s)).collect(),
@@ -325,16 +335,22 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
         palette.push(Color::Cyan);
     }
 
-    let spawn_seed = Instant::now().elapsed().as_nanos() as u64 ^ std::process::id() as u64;
+    let spawn_seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ std::process::id() as u64;
     let mut fishes: Vec<Fish> = (0..cfg.fishes)
         .map(|i| Fish::new(w, h, 1.0, &palette, spawn_seed.wrapping_add(i as u64 + 1)))
         .collect();
 
     let mut global_speed = cfg.speed;
     let mut tick: u64 = 0;
+    let mut paused = false;
     let mut last = Instant::now();
     let mut last_cfg_mtime = cfg_mtime();
-    let mut buffer: Vec<(u16, u16, Color, char)> = Vec::new();
+    // previous frame's cells, so we only redraw what changed
+    let mut prev: HashMap<(u16, u16), (Color, char)> = HashMap::new();
     let mut grid: HashMap<(u16, u16), (Color, char)> = HashMap::new();
 
     loop {
@@ -359,10 +375,20 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
                                 global_speed = (global_speed - 0.2).max(0.1);
                             }
                             KeyCode::Char('a') => {
-                                let seed = Instant::now().elapsed().as_nanos() as u64
-                                    ^ (tick.wrapping_mul(2654435761));
+                                let seed = SystemTime::now()
+                                    .duration_since(SystemTime::UNIX_EPOCH)
+                                    .map(|d| d.as_nanos() as u64)
+                                    .unwrap_or(0)
+                                    ^ tick.wrapping_mul(2654435761)
+                                    ^ (fishes.len() as u64) << 16;
                                 let f = Fish::new(w, h, 1.0, &palette, seed | 1);
                                 fishes.push(f);
+                            }
+                            KeyCode::Char('r') => {
+                                fishes.pop();
+                            }
+                            KeyCode::Char(' ') => {
+                                paused = !paused;
                             }
                             _ => {}
                         }
@@ -391,15 +417,24 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
             cfg.colors = newcfg.colors;
             cfg.trail = newcfg.trail;
             cfg.glyphs = newcfg.glyphs;
+            cfg.fps = newcfg.fps;
+            while fishes.len() < newcfg.fishes {
+                let seed = tick.wrapping_mul(2654435761) ^ (fishes.len() as u64) << 8;
+                fishes.push(Fish::new(w, h, 1.0, &palette, seed | 1));
+            }
+            fishes.truncate(newcfg.fishes);
             if global_color.is_none() {
                 palette = cfg.colors.iter().map(|s| parse_color(s)).collect();
                 if palette.is_empty() {
                     palette.push(Color::Cyan);
                 }
+                for f in fishes.iter_mut() {
+                    f.color = palette[(f.x as usize) % palette.len()];
+                }
             }
         }
 
-        if last.elapsed() >= frame {
+        if last.elapsed() >= frame && !paused {
             last = Instant::now();
             tick += 1;
 
@@ -411,8 +446,8 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
                 let (cx, cy) = f.cell();
                 if cfg.trail > 0 {
                     f.trail.push((cx, cy));
-                    while f.trail.len() > cfg.trail {
-                        f.trail.remove(0);
+                    if f.trail.len() > cfg.trail {
+                        f.trail.drain(..f.trail.len() - cfg.trail);
                     }
                 } else {
                     f.trail.clear();
@@ -441,17 +476,17 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
                 grid.insert((cx, cy), (f.color, ch));
             }
 
-            // render diff
-            buffer.clear();
-            for (&(x, y), &(color, ch)) in grid.iter() {
-                if x < w && y < h {
-                    buffer.push((x, y, color, ch));
+            // render diff: clear cells that vanished, draw changed cells only
+            for &(x, y) in prev.keys() {
+                if x < w && y < h && !grid.contains_key(&(x, y)) {
+                    queue!(out, cursor::MoveTo(x, y), Print(' '))?;
                 }
             }
-
-            queue!(out, terminal::Clear(ClearType::All))?;
             let mut cur_color = Color::Reset;
-            for &(x, y, color, ch) in buffer.iter() {
+            for (&(x, y), &(color, ch)) in grid.iter() {
+                if x >= w || y >= h || prev.get(&(x, y)) == Some(&(color, ch)) {
+                    continue;
+                }
                 if color != cur_color {
                     queue!(out, SetForegroundColor(color))?;
                     cur_color = color;
@@ -460,6 +495,7 @@ fn game_loop(out: &mut io::Stdout, cli: Cli, cfg: &mut Config) -> io::Result<()>
             }
             queue!(out, ResetColor)?;
             out.flush()?;
+            std::mem::swap(&mut prev, &mut grid);
         }
     }
 }
@@ -483,4 +519,83 @@ fn main() -> io::Result<()> {
     let cli = Cli::parse();
     let (cfg, _) = load_config();
     run(cli, cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dir_delta_wraps_negative_and_positive() {
+        use std::f32::consts::{PI, TAU};
+        assert_eq!(dir_delta(0.0), (1, 0));
+        assert_eq!(dir_delta(TAU), (1, 0));
+        assert_eq!(dir_delta(-TAU), (1, 0));
+        assert_eq!(dir_delta(PI), (-1, 0));
+        assert_eq!(dir_delta(TAU / 4.0), (0, 1));
+        assert_eq!(dir_delta(-TAU / 4.0), (0, -1));
+    }
+
+    #[test]
+    fn glyph_for_uses_config_then_falls_back() {
+        let glyphs: Vec<String> = [">", "\\", "v", "/", "<", "\\", "^", "/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(glyph_for(0.0, &glyphs), '>');
+        // empty config falls back to default heading glyphs
+        assert_eq!(glyph_for(0.0, &[]), '>');
+        assert_eq!(glyph_for(std::f32::consts::PI, &[]), '<');
+    }
+
+    #[test]
+    fn parse_color_hex_and_named() {
+        assert_eq!(
+            parse_color("#89b4fa"),
+            Color::Rgb {
+                r: 0x89,
+                g: 0xb4,
+                b: 0xfa
+            }
+        );
+        assert_eq!(parse_color("red"), Color::Red);
+        assert_eq!(parse_color("CYAN"), Color::Cyan);
+        // unknown falls back to cyan
+        assert_eq!(parse_color("nope"), Color::Cyan);
+        // short hex is not a valid hex color
+        assert_eq!(parse_color("#abc"), Color::Cyan);
+    }
+
+    #[test]
+    fn dim_scales_rgb_only() {
+        assert_eq!(
+            dim(
+                Color::Rgb {
+                    r: 100,
+                    g: 50,
+                    b: 0
+                },
+                0.5
+            ),
+            Color::Rgb { r: 50, g: 25, b: 0 }
+        );
+        assert_eq!(dim(Color::Red, 0.5), Color::Red);
+    }
+
+    #[test]
+    fn rng_is_deterministic_and_nonzero() {
+        let mut a = Rng::new(42);
+        let mut b = Rng::new(42);
+        assert_eq!(a.next(), b.next());
+        assert_ne!(Rng::new(1).next(), Rng::new(2).next());
+        assert_ne!(a.next(), 0);
+    }
+
+    #[test]
+    fn raw_config_parses_partial() {
+        let raw: RawConfig = toml::from_str("fps = 60\nspeed = 2.0\n").unwrap();
+        assert_eq!(raw.fps, Some(60));
+        assert_eq!(raw.speed, Some(2.0));
+        assert_eq!(raw.fishes, None);
+    }
 }
