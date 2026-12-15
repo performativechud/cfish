@@ -10,6 +10,10 @@ cfish -f 5      # school of five
 ## Install
 
 ```
+# from crates.io
+cargo install cfish
+
+# or from source
 cargo build --release
 # binary at target/release/cfish
 cargo install --path .
